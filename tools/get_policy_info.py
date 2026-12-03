@@ -79,6 +79,8 @@ def _get_policy_info_sync(
                     query.join(Customer, Policy.customer_id == Customer.id)
                     .filter((Customer.phone == resolved_phone) | (Customer.phone == customer_phone))
                 )
+            elif auth_customer_id:
+                query = query.filter(Policy.customer_id == auth_customer_id)
             else:
                 output.message = (
                     "Please provide a policy number, customer email, or phone number to look up."
@@ -177,6 +179,7 @@ async def get_policy_info(
     customer_phone: str | None = None,
     status_filter: str | None = None,
     auth_customer_id: Annotated[str | None, InjectedToolArg] = None,
+    customer_id: Annotated[str | None, InjectedToolArg] = None,
 ) -> str:
     """Look up insurance policy details for a customer.
 
@@ -193,9 +196,10 @@ async def get_policy_info(
 
     At least one of policy_number, customer_email, or customer_phone must be provided.
     """
+    effective_id = auth_customer_id or customer_id
     async with DB_SEMAPHORE:
         return await asyncio.to_thread(
             _get_policy_info_sync,
             policy_number, customer_email, customer_phone, status_filter,
-            auth_customer_id,
+            effective_id,
         )

@@ -249,6 +249,7 @@ def _get_config(
     cfg = {"thread_id": thread_id, "vectorstore": vectorstore}
     if customer_id:
         cfg["customer_id"] = customer_id
+        cfg["auth_customer_id"] = customer_id
     if customer_phone:
         cfg["customer_phone"] = customer_phone
     if customer_name:
@@ -279,12 +280,15 @@ async def send_otp(request: Request, req: OTPRequest):
     store_otp(phone, otp)
     logger.info("OTP generated for %s: %s", phone[:6] + "****", otp)
 
-    # Demo mode: return OTP in response for testing
-    return {
+    # Demo mode: return OTP in response for non-production testing
+    env = os.getenv("ENVIRONMENT", "development").lower()
+    resp = {
         "message": "OTP sent successfully",
         "expires_in": 300,
-        "demo_otp": otp,  # Remove this in production!
     }
+    if env not in ("production", "prod"):
+        resp["demo_otp"] = otp
+    return resp
 
 
 @app.post("/auth/verify-otp")

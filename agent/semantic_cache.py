@@ -17,6 +17,50 @@ logger = logging.getLogger(__name__)
 EMBEDDING_MODEL = "text-embedding-3-small"
 CACHE_THRESHOLD = float(os.getenv("KB_CACHE_THRESHOLD", "0.89"))
 
+_NON_CACHEABLE_TERMS = {
+    "yes", "yeah", "yep", "sure", "ok", "okay", "fine", "no", "nope",
+    "hi", "hello", "hey", "thanks", "thank you", "bye", "goodbye",
+    "please", "help",
+}
+
+_PII_PLACEHOLDERS = (
+    "[PHONE_", "[EMAIL_", "[NAME_", "[POLICY_NO_", "[CLAIM_NO_", "[CUSTOMER_ID_",
+)
+
+_CREDENTIAL_PROMPT_PHRASES = (
+    "phone number", "registered phone", "otp", "one-time password",
+    "share it with me", "could you please share", "could you provide",
+    "please provide your",
+)
+
+
+def is_cacheable_query(query: str) -> bool:
+    """Return True if query is a substantive knowledge-base question, not conversational chit-chat."""
+    if not query or not query.strip():
+        return False
+    if any(placeholder in query for placeholder in _PII_PLACEHOLDERS):
+        return False
+    cleaned = query.strip().lower()
+    words = [w.strip(".,!?:;\"'()[]{}") for w in cleaned.split()]
+    words = [w for w in words if w]
+    if not words:
+        return False
+    if len(words) < 3 or " ".join(words) in _NON_CACHEABLE_TERMS:
+        return False
+    if all(w in _NON_CACHEABLE_TERMS for w in words):
+        return False
+    return True
+
+
+def is_cacheable_response(response: str) -> bool:
+    """Return True if the response is general knowledge, not asking for credentials or phone."""
+    if not response or not response.strip():
+        return False
+    resp_lower = response.lower()
+    if any(phrase in resp_lower for phrase in _CREDENTIAL_PROMPT_PHRASES):
+        return False
+    return True
+
 
 class SemanticCache:
 
@@ -72,6 +116,10 @@ class SemanticCache:
         return True
 
     async def lookup(self, query: str) -> str | None:
+        if not is_cacheable_query(query):
+            logger.debug("KB cache lookup skipped for non-cacheable query: %r", query)
+            return None
+
         masked_query = mask_text(query)
         embedding = await self._embed(masked_query)
 
@@ -89,6 +137,12 @@ class SemanticCache:
                     .first()
                 )
                 if row and row.similarity >= CACHE_THRESHOLD:
+                    if not is_cacheable_response(row.response):
+                        logger.warning(
+                            "KB cache: matched entry id=%s contains credential prompt — ignoring",
+                            row.id,
+                        )
+                        return None
                     db.query(KnowledgeBaseCache).filter(
                         KnowledgeBaseCache.id == row.id
                     ).update(
@@ -110,6 +164,13 @@ class SemanticCache:
             return await asyncio.to_thread(_db_lookup, embedding)
 
     async def store(self, query: str, response: str) -> None:
+        if not is_cacheable_query(query):
+            logger.debug("KB cache store skipped for non-cacheable query: %r", query)
+            return
+        if not is_cacheable_response(response):
+            logger.info("KB cache store skipped for response requesting credentials or conversational prompt")
+            return
+
         masked_query = mask_text(query)
         masked_response = mask_text(response)
         embedding = await self._embed(masked_query)

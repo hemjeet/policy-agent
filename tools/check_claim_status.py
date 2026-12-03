@@ -55,27 +55,33 @@ class ClaimStatusOutput(BaseModel):
 # LangChain Tool
 # ---------------------------------------------------------------------------
 
-def _check_claim_status_sync(phone_number: str, customer_id: str | None = None) -> str:
+def _check_claim_status_sync(phone_number: str | None = None, customer_id: str | None = None) -> str:
     """Synchronous DB work for check_claim_status, run inside asyncio.to_thread."""
     output = ClaimStatusOutput(success=False, message="")
 
     # Resolve token if passed masked arg
-    resolved_phone = resolve_pii(phone_number)
+    resolved_phone = resolve_pii(phone_number) if phone_number else None
 
     with db_session() as db:
         try:
-            # 1. Find the customer by phone number
-            query = db.query(Customer).filter(
-                (Customer.phone == resolved_phone) | (Customer.phone == phone_number)
-            )
-            # Scope to authenticated user if customer_id is provided
-            if customer_id:
-                query = query.filter(Customer.id == customer_id)
-            customer = query.first()
+            # 1. Find the customer
+            if customer_id and not resolved_phone:
+                customer = db.query(Customer).filter(Customer.id == customer_id).first()
+            elif resolved_phone:
+                query = db.query(Customer).filter(
+                    (Customer.phone == resolved_phone) | (Customer.phone == phone_number)
+                )
+                if customer_id:
+                    query = query.filter(Customer.id == customer_id)
+                customer = query.first()
+            else:
+                output.message = "Please provide your registered phone number to look up claims."
+                return mask_text(output.model_dump_json())
 
             if not customer:
+                phone_desc = f"with phone number {phone_number}" if phone_number else "for this account"
                 output.message = (
-                    f"No customer found with phone number {phone_number}. "
+                    f"No customer found {phone_desc}. "
                     "Please verify the number or ask for their claim number."
                 )
                 return mask_text(output.model_dump_json())
@@ -161,8 +167,9 @@ def _check_claim_status_sync(phone_number: str, customer_id: str | None = None) 
 @tool
 @retry_on_db_error()
 async def check_claim_status(
-    phone_number: str,
+    phone_number: str | None = None,
     customer_id: Annotated[str | None, InjectedToolArg] = None,
+    auth_customer_id: Annotated[str | None, InjectedToolArg] = None,
 ) -> str:
     """Look up all insurance claims for a customer by their registered phone number.
 
@@ -173,5 +180,6 @@ async def check_claim_status(
     Args:
         phone_number: The customer's registered phone number (e.g. '+91-9876543210').
     """
+    effective_id = auth_customer_id or customer_id
     async with DB_SEMAPHORE:
-        return await asyncio.to_thread(_check_claim_status_sync, phone_number, customer_id)
+        return await asyncio.to_thread(_check_claim_status_sync, phone_number, effective_id)

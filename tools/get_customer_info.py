@@ -174,7 +174,9 @@ async def get_customer_info(
 
     At least one of email, phone, or customer_id must be provided.
     """
+    # auth_customer_id is injected from configurable; always use it for scoping
+    effective_auth_id = auth_customer_id
     async with DB_SEMAPHORE:
         return await asyncio.to_thread(
-            _get_customer_info_sync, email, phone, customer_id, auth_customer_id
+            _get_customer_info_sync, email, phone, customer_id, effective_auth_id
         )
