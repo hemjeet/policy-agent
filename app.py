@@ -160,14 +160,66 @@ async def lifespan(app: FastAPI):
             cache = None
 
     # 5. Checkpointer + Agent graph
-    _pg_ctx = None
+    _pg_pool = None
     if postgres_uri:
         try:
-            _pg_ctx = AsyncPostgresSaver.from_conn_string(postgres_uri)
-            checkpointer = await _pg_ctx.__aenter__()
+            from psycopg.rows import dict_row
+            from psycopg_pool import AsyncConnectionPool
+            from langgraph.checkpoint.postgres import _ainternal
+
+            class PooledAsyncPostgresSaver(AsyncPostgresSaver):
+                """AsyncPostgresSaver that lets AsyncConnectionPool check out connections concurrently
+                instead of serializing every query behind AsyncPostgresSaver.lock."""
+
+                @asynccontextmanager
+                async def _cursor(self, *, pipeline: bool = False):
+                    if not isinstance(self.conn, AsyncConnectionPool):
+                        async with super()._cursor(pipeline=pipeline) as cur:
+                            yield cur
+                        return
+
+                    async with _ainternal.get_connection(self.conn) as conn:
+                        if pipeline:
+                            if self.supports_pipeline:
+                                async with (
+                                    conn.pipeline(),
+                                    conn.cursor(binary=True, row_factory=dict_row) as cur,
+                                ):
+                                    yield cur
+                            else:
+                                async with (
+                                    conn.transaction(),
+                                    conn.cursor(binary=True, row_factory=dict_row) as cur,
+                                ):
+                                    yield cur
+                        else:
+                            async with conn.cursor(binary=True, row_factory=dict_row) as cur:
+                                yield cur
+
+            pool_min = int(os.getenv("CHECKPOINT_POOL_MIN", "2"))
+            pool_max = int(os.getenv("CHECKPOINT_POOL_MAX", "20"))
+            _pg_pool = AsyncConnectionPool(
+                conninfo=postgres_uri,
+                min_size=pool_min,
+                max_size=pool_max,
+                open=False,
+                kwargs={
+                    "autocommit": True,
+                    "prepare_threshold": 0,
+                    "row_factory": dict_row,
+                },
+            )
+            await _pg_pool.open(wait=True)
+            checkpointer = PooledAsyncPostgresSaver(_pg_pool)
             await checkpointer.setup()
-            logger.info("  [ OK ] Agent graph compiled (Postgres checkpointer)")
+            logger.info(
+                "  [ OK ] Agent graph compiled (Postgres checkpointer pool min=%d max=%d, lock-free)",
+                pool_min, pool_max,
+            )
         except Exception as e:
+            if _pg_pool is not None:
+                await _pg_pool.close()
+                _pg_pool = None
             logger.error("  [FAIL] Postgres/connection error: %s", e)
             raise
     else:
@@ -188,8 +240,8 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
-    if _pg_ctx:
-        await _pg_ctx.__aexit__(None, None, None)
+    if _pg_pool is not None:
+        await _pg_pool.close()
     logger.info("─" * 56)
     logger.info("  Shutdown")
     logger.info("─" * 56)
