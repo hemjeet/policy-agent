@@ -316,20 +316,38 @@ def _resolve_thread_id(req_thread_id: str | None) -> str:
 
 
 # ── Auth endpoints ────────────────────────────────────────────────────
+def _lookup_customer_and_store_otp(phone: str) -> str | None:
+    """Sync DB + Redis work for send_otp (executed in worker thread)."""
+    with db_session() as db:
+        customer = db.query(Customer).filter(Customer.phone == phone).first()
+        if not customer:
+            return None
+    otp = generate_otp()
+    store_otp(phone, otp)
+    return otp
+
+
+def _verify_otp_and_fetch_customer(phone: str, otp: str) -> tuple[bool, str | None, str | None]:
+    """Sync Redis + DB work for verify_otp_endpoint (executed in worker thread)."""
+    if not verify_otp_code(phone, otp):
+        return False, None, None
+    with db_session() as db:
+        customer = db.query(Customer).filter(Customer.phone == phone).first()
+        if not customer:
+            return True, None, None
+        return True, str(customer.id), customer.full_name
+
+
 @app.post("/auth/send-otp")
 @limiter.limit("5/minute")
 async def send_otp(request: Request, req: OTPRequest):
     """Send OTP to the registered phone number (demo: OTP is returned in response)."""
     phone = req.phone.strip()
 
-    # Check if customer exists with this phone
-    with db_session() as db:
-        customer = db.query(Customer).filter(Customer.phone == phone).first()
-        if not customer:
-            raise HTTPException(404, detail="No customer found with this phone number.")
+    otp = await asyncio.to_thread(_lookup_customer_and_store_otp, phone)
+    if otp is None:
+        raise HTTPException(404, detail="No customer found with this phone number.")
 
-    otp = generate_otp()
-    store_otp(phone, otp)
     logger.info("OTP generated for %s: %s", phone[:6] + "****", otp)
 
     # Demo mode: return OTP in response for non-production testing
@@ -349,16 +367,13 @@ async def verify_otp_endpoint(request: Request, req: OTPVerifyRequest):
     """Verify OTP and issue a JWT token."""
     phone = req.phone.strip()
 
-    if not verify_otp_code(phone, req.otp):
+    otp_valid, customer_id, customer_name = await asyncio.to_thread(
+        _verify_otp_and_fetch_customer, phone, req.otp
+    )
+    if not otp_valid:
         raise HTTPException(401, detail="Invalid or expired OTP. Please try again.")
-
-    # Fetch customer for the JWT payload
-    with db_session() as db:
-        customer = db.query(Customer).filter(Customer.phone == phone).first()
-        if not customer:
-            raise HTTPException(404, detail="Customer not found.")
-        customer_id = str(customer.id)
-        customer_name = customer.full_name
+    if not customer_id:
+        raise HTTPException(404, detail="Customer not found.")
 
     token = create_token(customer_id, phone, customer_name)
     logger.info("JWT issued for customer %s (%s)", customer_name, phone[:6] + "****")

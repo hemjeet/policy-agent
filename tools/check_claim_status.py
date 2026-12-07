@@ -3,6 +3,7 @@ import logging
 from typing import Annotated, Optional
 from pydantic import BaseModel, Field
 from langchain_core.tools import tool, InjectedToolArg
+from sqlalchemy.orm import joinedload, selectinload
 
 from data.db import db_session
 from data.models import Customer, Policy, Claim
@@ -95,10 +96,14 @@ def _check_claim_status_sync(phone_number: str | None = None, customer_id: str |
             output.customer_name = customer.full_name
             output.success = True
 
-            # 2. Get all claims across all of the customer's policies
+            # 2. Get all claims across all of the customer's policies (eager-load relations to avoid N+1)
             claims = (
                 db.query(Claim)
                 .join(Policy, Claim.policy_id == Policy.id)
+                .options(
+                    joinedload(Claim.policy),
+                    selectinload(Claim.status_history),
+                )
                 .filter(Policy.customer_id == customer.id)
                 .order_by(Claim.filed_date.desc())
                 .all()

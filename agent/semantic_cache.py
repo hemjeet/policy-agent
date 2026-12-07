@@ -3,8 +3,11 @@ Semantic cache for knowledge base queries using pgvector.
 Stores query-embedding -> response pairs in Supabase PostgreSQL.
 """
 import asyncio
-import os
+from collections import OrderedDict
 import logging
+import os
+import threading
+import time
 from openai import AsyncOpenAI
 from sqlalchemy import text
 from data.db import SessionLocal
@@ -16,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 EMBEDDING_MODEL = "text-embedding-3-small"
 CACHE_THRESHOLD = float(os.getenv("KB_CACHE_THRESHOLD", "0.89"))
+L1_CACHE_MAX_SIZE = int(os.getenv("KB_L1_CACHE_MAX_SIZE", "512"))
+L1_CACHE_TTL_SECONDS = int(os.getenv("KB_L1_CACHE_TTL_SECONDS", "600"))
 
 _NON_CACHEABLE_TERMS = {
     "yes", "yeah", "yep", "sure", "ok", "okay", "fine", "no", "nope",
@@ -73,6 +78,42 @@ class SemanticCache:
             self._async_client = AsyncOpenAI(api_key=openai_client.api_key)
         # Keep a reference to the original sync client for health checks
         self._sync_client = openai_client
+        # L1 in-memory TTL/LRU cache: normalized query -> (expires_at, response)
+        self._l1_lock = threading.Lock()
+        self._l1_cache: OrderedDict[str, tuple[float, str]] = OrderedDict()
+
+    @staticmethod
+    def _normalize_key(query: str) -> str:
+        return " ".join(query.strip().lower().split())
+
+    def _l1_get(self, query: str) -> str | None:
+        if L1_CACHE_MAX_SIZE <= 0 or L1_CACHE_TTL_SECONDS <= 0:
+            return None
+        key = self._normalize_key(query)
+        now = time.monotonic()
+        with self._l1_lock:
+            entry = self._l1_cache.get(key)
+            if entry is None:
+                return None
+            expires_at, response = entry
+            if now >= expires_at:
+                del self._l1_cache[key]
+                return None
+            self._l1_cache.move_to_end(key)
+            return response
+
+    def _l1_put(self, query: str, response: str) -> None:
+        if L1_CACHE_MAX_SIZE <= 0 or L1_CACHE_TTL_SECONDS <= 0:
+            return
+        if not is_cacheable_query(query) or not is_cacheable_response(response):
+            return
+        key = self._normalize_key(query)
+        expires_at = time.monotonic() + L1_CACHE_TTL_SECONDS
+        with self._l1_lock:
+            self._l1_cache[key] = (expires_at, response)
+            self._l1_cache.move_to_end(key)
+            while len(self._l1_cache) > L1_CACHE_MAX_SIZE:
+                self._l1_cache.popitem(last=False)
 
     async def _embed(self, text: str) -> list[float]:
         async with OPENAI_EMBEDDING_SEMAPHORE:
@@ -120,6 +161,14 @@ class SemanticCache:
             logger.debug("KB cache lookup skipped for non-cacheable query: %r", query)
             return None
 
+        l1_hit = self._l1_get(query)
+        if l1_hit is not None:
+            if is_cacheable_response(l1_hit):
+                logger.info("KB cache HIT (L1 memory)")
+                return l1_hit
+            with self._l1_lock:
+                self._l1_cache.pop(self._normalize_key(query), None)
+
         masked_query = mask_text(query)
         embedding = await self._embed(masked_query)
 
@@ -161,7 +210,10 @@ class SemanticCache:
             return None
 
         async with DB_SEMAPHORE:
-            return await asyncio.to_thread(_db_lookup, embedding)
+            hit = await asyncio.to_thread(_db_lookup, embedding)
+        if hit is not None:
+            self._l1_put(query, hit)
+        return hit
 
     async def store(self, query: str, response: str) -> None:
         if not is_cacheable_query(query):
@@ -173,6 +225,7 @@ class SemanticCache:
 
         masked_query = mask_text(query)
         masked_response = mask_text(response)
+        self._l1_put(query, masked_response)
         embedding = await self._embed(masked_query)
 
         def _db_store(emb):

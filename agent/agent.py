@@ -1,3 +1,4 @@
+import asyncio
 import os
 import logging
 from langchain_core.messages import (
@@ -150,7 +151,22 @@ class PolicyAgent:
         self.checkpointer = checkpointer
         self.cache = cache
         self._jev_client = jev_client or self._build_jev_client()
+        self._background_tasks: set[asyncio.Task] = set()
         self.graph = self._build_graph()
+
+    def _schedule_background(self, maybe_coro) -> None:
+        """Run a background coroutine without blocking the response path."""
+        if not asyncio.iscoroutine(maybe_coro):
+            return
+        task = asyncio.create_task(maybe_coro)
+        self._background_tasks.add(task)
+
+        def _on_done(t: asyncio.Task) -> None:
+            self._background_tasks.discard(t)
+            if not t.cancelled() and (exc := t.exception()) is not None:
+                logger.warning("Background task failed: %s", exc)
+
+        task.add_done_callback(_on_done)
 
     @staticmethod
     def _build_jev_client():
@@ -291,7 +307,7 @@ class PolicyAgent:
         customer_name = configurable.get("customer_name")
 
         system_prompt_content = SYSTEM_PROMPT
-        if customer_phone and customer_name:
+        if customer_phone and customer_name and intent in ("TRANSACTIONAL", "MIXED"):
             masked_phone = register_pii(customer_phone, "PHONE")
             masked_name = register_pii(customer_name, "NAME")
             system_prompt_content += (
@@ -324,12 +340,12 @@ class PolicyAgent:
             preview = response.content[:120].replace("\n", "\\n")
             logger.info("LLM response | %.120s", preview)
 
-        # Cache the KB response if the LLM answered directly (no tool calls)
+        # Cache the KB response in the background if the LLM answered directly (no tool calls)
         has_tool_calls = getattr(response, 'tool_calls', None)
         if intent == "KNOWLEDGE_BASE" and self.cache and isinstance(response, AIMessage) and not has_tool_calls:
             for msg in reversed(messages):
                 if isinstance(msg, HumanMessage):
-                    await self.cache.store(msg.content, response.content)
+                    self._schedule_background(self.cache.store(msg.content, response.content))
                     break
 
         updates['messages'] = response

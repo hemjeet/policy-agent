@@ -119,18 +119,22 @@ def _get_policy_info_sync(
             output.customer_name = customer_name
             output.success = True
 
+            # Batch active claim counts for all policies in a single query (avoid N+1)
+            policy_ids = [p.id for p in policies]
+            claim_count_rows = (
+                db.query(Claim.policy_id, func.count(Claim.id))
+                .filter(
+                    Claim.policy_id.in_(policy_ids),
+                    Claim.status.in_(["submitted", "under_review", "approved"]),
+                )
+                .group_by(Claim.policy_id)
+                .all()
+            )
+            active_claims_map = {pid: count for pid, count in claim_count_rows}
+
             for policy in policies:
                 register_pii(policy.policy_number, "POLICY_NO")
-
-                # Count active claims for this policy
-                active_claims = (
-                    db.query(func.count(Claim.id))
-                    .filter(
-                        Claim.policy_id == policy.id,
-                        Claim.status.in_(["submitted", "under_review", "approved"]),
-                    )
-                    .scalar()
-                )
+                active_claims = active_claims_map.get(policy.id, 0)
 
                 detail = PolicyDetail(
                     policy_number=policy.policy_number,
