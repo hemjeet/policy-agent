@@ -16,7 +16,7 @@ mcp_server.log
 docs/
 tmp/
 tests/
-eval/
+eval/reports/
 test.ipynb
 locustfile.py
 .ruff_cache/
