@@ -20,7 +20,7 @@ openinference-instrumentation-langchain==0.1.70
 pgvector==0.3.6
 psycopg2-binary
 psycopg_pool==3.3.1
-pydantic==2.11.7
+pydantic>=2.11.7,<3.0.0
 python-dotenv==1.2.2
 slowapi==0.1.10
 SQLAlchemy==2.0.37
