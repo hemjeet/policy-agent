@@ -12,9 +12,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python deps to a temp location
+# Install Python deps to a temp location (gradio first so its pydantic<2.12 metadata
+# doesn't conflict with typesafe-sdk>=0.7.5's pydantic>=2.12.0 requirement)
 COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+RUN pip install --no-cache-dir --prefix=/install gradio==5.35.0 && \
+    PYTHONPATH=/install/lib/python3.11/site-packages pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ── Runtime stage ─────────────────────────────────────────────────────
 FROM python:3.11-slim
