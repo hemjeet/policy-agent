@@ -62,7 +62,7 @@ def build_vectorstore(postgres_uri: str, embeddings):
                 "max_overflow": int(os.getenv("VECTORSTORE_MAX_OVERFLOW", "2")),
                 "pool_pre_ping": True,
                 "pool_recycle": 3600,
-                "connect_args": {"prepare_threshold": 0},
+                "connect_args": {"prepare_threshold": None},
             },
         )
         logger.info("  [ OK ] vectorstore (PGVector, async) connected")

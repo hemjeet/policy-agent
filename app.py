@@ -205,7 +205,7 @@ async def lifespan(app: FastAPI):
                 open=False,
                 kwargs={
                     "autocommit": True,
-                    "prepare_threshold": 0,
+                    "prepare_threshold": None,
                     "row_factory": dict_row,
                 },
             )
