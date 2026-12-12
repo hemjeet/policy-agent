@@ -57,6 +57,13 @@ def build_vectorstore(postgres_uri: str, embeddings):
             connection=_to_async_url(postgres_uri),
             use_jsonb=True,
             async_mode=True,
+            engine_args={
+                "pool_size": int(os.getenv("VECTORSTORE_POOL_SIZE", "3")),
+                "max_overflow": int(os.getenv("VECTORSTORE_MAX_OVERFLOW", "2")),
+                "pool_pre_ping": True,
+                "pool_recycle": 3600,
+                "connect_args": {"prepare_threshold": 0},
+            },
         )
         logger.info("  [ OK ] vectorstore (PGVector, async) connected")
         return vs
