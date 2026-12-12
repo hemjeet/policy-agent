@@ -239,11 +239,17 @@ class PolicyAgentEvaluator:
             cov_res = evaluate_key_points_coverage(final_response, expected_key_points)
             coverage_scores.append(cov_res["coverage_pct"])
 
-            # 2. LLM-as-a-Judge (independent judge; ground against reference context)
+            # 2. LLM-as-a-Judge (independent judge; ground against retrieved KB chunks + reference)
+            ref_context = item.get("reference_context", "")
+            if retrieved_context and ref_context:
+                judge_context = f"{retrieved_context}\n\n[Reference Summary]:\n{ref_context}"
+            else:
+                judge_context = retrieved_context or ref_context
+
             judge_res = await evaluate_rag_response_with_judge(
                 self.judge_llm,
                 query=query,
-                context=item.get("reference_context", "") or retrieved_context,
+                context=judge_context,
                 response=final_response
             )
             if judge_res is None:
