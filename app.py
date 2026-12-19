@@ -54,9 +54,15 @@ _has_file_handler = any(
 )
 if not _has_file_handler:
     from logging.handlers import RotatingFileHandler
-    _file_handler = RotatingFileHandler(
-        "agent.log", encoding="utf-8", maxBytes=10 * 1024 * 1024, backupCount=5
-    )
+    _log_path = os.getenv("LOG_FILE", "agent.log")
+    try:
+        _file_handler = RotatingFileHandler(
+            _log_path, encoding="utf-8", maxBytes=10 * 1024 * 1024, backupCount=5
+        )
+    except OSError:
+        _file_handler = RotatingFileHandler(
+            "/tmp/agent.log", encoding="utf-8", maxBytes=10 * 1024 * 1024, backupCount=5
+        )
     _file_handler.setLevel(logging.DEBUG)
     _file_handler.setFormatter(_log_fmt)
     logging.getLogger().addHandler(_file_handler)

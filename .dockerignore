@@ -22,5 +22,6 @@ locustfile.py
 .ruff_cache/
 .mypy_cache/
 .github/
+charts/
 .idea/
 .vscode/

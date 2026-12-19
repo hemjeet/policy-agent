@@ -1,4 +1,4 @@
-name: Build, Evaluate & Deploy to AWS EC2
+name: Build, Evaluate & Deploy to OpenShift (Helm)
 
 on:
   push:
@@ -6,15 +6,12 @@ on:
   pull_request:
     branches: [feature/jev-v2, policy-agent-v4, policy-agent-v3, master, main]
 
-env:
-  ECR_REPO: policy-agent
-
 jobs:
   # ──────────────────────────────────────────────
-  # Job 1: Fast Lint & Unit Tests
+  # Job 1: Fast Lint, Helm Lint & Unit Tests
   # ──────────────────────────────────────────────
   test:
-    name: Lint & Unit Tests
+    name: Lint, Helm Lint & Unit Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +30,9 @@ jobs:
       - name: Lint with Ruff
         run: ruff check . --output-format=github
 
+      - name: Lint Helm chart
+        run: helm lint charts/policy-agent
+
       - name: Run unit tests
         env:
           OPENAI_API_KEY: "dummy-key"
@@ -43,14 +43,18 @@ jobs:
         run: pytest tests/ -v --tb=short
 
   # ──────────────────────────────────────────────
-  # Job 2: Build Once -> Eval Exact Image -> Push to ECR (PASS ONLY)
+  # Job 2: Build Once -> Eval Exact Image -> Push to GHCR (PASS ONLY)
   # ──────────────────────────────────────────────
   build-and-push:
     name: Build, Evaluate & Push Golden Image
     needs: [test]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     outputs:
+      image_repo: ${{ steps.meta.outputs.image_repo }}
       image_tag: ${{ steps.meta.outputs.image_tag }}
     steps:
       - uses: actions/checkout@v4
@@ -58,30 +62,30 @@ jobs:
       - name: Prune previous Docker cache
         run: docker system prune -af --volumes || true
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.AWS_REGION }}
-
-      - uses: aws-actions/amazon-ecr-login@v2
-        id: ecr
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set image metadata
         id: meta
         run: |
+          REPO_LOWER=$(echo "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
           TAG=${GITHUB_SHA::7}
+          echo "image_repo=$REPO_LOWER" >> $GITHUB_OUTPUT
           echo "image_tag=$TAG" >> $GITHUB_OUTPUT
 
       - name: 1. Build Docker Image (Built ONCE)
         run: |
-          URI=${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}
+          REPO=${{ steps.meta.outputs.image_repo }}
           TAG=${{ steps.meta.outputs.image_tag }}
-          docker build -t $URI:$TAG -t $URI:latest .
+          docker build -t $REPO:$TAG -t $REPO:latest .
 
       - name: 2. Evaluate Exact Built Image (Quality Gate)
         run: |
-          URI=${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}
+          REPO=${{ steps.meta.outputs.image_repo }}
           TAG=${{ steps.meta.outputs.image_tag }}
           docker run --rm \
             -e OPENAI_API_KEY="${{ secrets.OPENAI_API_KEY }}" \
@@ -92,161 +96,142 @@ jobs:
             -e TYPESAFE_API_KEY="${{ secrets.TYPESAFE_API_KEY }}" \
             -e DATABASE_URL="${{ secrets.DATABASE_URL }}" \
             -e POSTGRES_URI="${{ secrets.POSTGRES_URI }}" \
+            -e DB_POOL_SIZE=2 \
+            -e DB_MAX_OVERFLOW=2 \
+            -e VECTORSTORE_POOL_SIZE=2 \
+            -e VECTORSTORE_MAX_OVERFLOW=1 \
+            -e SEM_DB_LIMIT=3 \
+            -e SEM_VECTORSTORE_LIMIT=3 \
             -e EVAL_ROUTER_MIN_ACCURACY=90.0 \
             -e EVAL_TOOL_MIN_ACCURACY=85.0 \
             -e EVAL_RAG_MIN_GROUNDEDNESS=3.8 \
             -e EVAL_RAG_MIN_RELEVANCE=3.8 \
-            $URI:$TAG python eval/run_evals.py
+            $REPO:$TAG python eval/run_evals.py
 
-      - name: 3. Push to ECR (PASS ONLY)
+      - name: 3. Push to GHCR (PASS ONLY)
         run: |
-          URI=${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}
+          REPO=${{ steps.meta.outputs.image_repo }}
           TAG=${{ steps.meta.outputs.image_tag }}
-          docker push $URI:$TAG
-          docker push $URI:latest
+          docker push $REPO:$TAG
+          docker push $REPO:latest
 
       - name: Cleanup runner Docker image cache
         if: always()
         run: docker system prune -af --volumes || true
 
   # ──────────────────────────────────────────────
-  # Job 3: Deploy to Staging & Smoke Tests
+  # Job 3: Deploy to OpenShift Sandbox via Helm
   # ──────────────────────────────────────────────
-  deploy-staging:
-    name: Deploy & Smoke Test Staging
+  deploy-openshift:
+    name: Deploy to OpenShift Sandbox (Helm)
     needs: [build-and-push]
     if: github.ref == 'refs/heads/feature/jev-v2' || github.ref == 'refs/heads/policy-agent-v4' || github.ref == 'refs/heads/policy-agent-v3' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    environment: staging
+    environment: openshift-sandbox
     steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.EC2_STAGING_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            set -e
+      - uses: actions/checkout@v4
 
-            # Login to ECR
-            aws ecr get-login-password --region ${{ secrets.AWS_REGION }} | \
-              docker login --username AWS --password-stdin \
-              ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com
+      - name: Install OpenShift CLI (oc)
+        run: |
+          curl -sSL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz \
+            | sudo tar -xz -C /usr/local/bin oc
+          oc version --client
+          helm version
 
-            IMAGE=${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/${{ env.ECR_REPO }}:${{ needs.build-and-push.outputs.image_tag }}
+      - name: Log in to OpenShift Sandbox
+        env:
+          OPENSHIFT_TOKEN: ${{ secrets.OPENSHIFT_TOKEN }}
+          OPENSHIFT_SERVER: ${{ secrets.OPENSHIFT_SERVER }}
+          OPENSHIFT_NAMESPACE: ${{ secrets.OPENSHIFT_NAMESPACE }}
+        run: |
+          oc login --token="$OPENSHIFT_TOKEN" --server="$OPENSHIFT_SERVER"
+          oc project "$OPENSHIFT_NAMESPACE"
 
-            # Pull new image BEFORE stopping the running container to minimize downtime
-            docker pull $IMAGE
+      - name: Configure GHCR Pull Secret (if private repo)
+        env:
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+          OPENSHIFT_NAMESPACE: ${{ secrets.OPENSHIFT_NAMESPACE }}
+        run: |
+          if [ -n "$GHCR_PULL_TOKEN" ]; then
+            oc create secret docker-registry ghcr-pull-secret \
+              --namespace="$OPENSHIFT_NAMESPACE" \
+              --docker-server=ghcr.io \
+              --docker-username="${{ github.actor }}" \
+              --docker-password="$GHCR_PULL_TOKEN" \
+              --dry-run=client -o yaml | oc apply -f -
+          fi
 
-            # Stop old container and replace with new one
-            docker stop policy-agent 2>/dev/null || true
-            docker rm policy-agent 2>/dev/null || true
+      - name: Deploy Helm chart
+        env:
+          OPENSHIFT_NAMESPACE: ${{ secrets.OPENSHIFT_NAMESPACE }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          APP_ENV="staging"
+          if [ "${{ github.ref }}" = "refs/heads/main" ] || [ "${{ github.ref }}" = "refs/heads/master" ]; then
+            APP_ENV="production"
+          fi
 
-            docker run -d \
-              --name policy-agent \
-              --restart unless-stopped \
-              --env-file /opt/policy-agent/.env \
-              -p 8000:8000 \
-              $IMAGE
+          PULL_SECRET_ARGS=""
+          if [ -n "$GHCR_PULL_TOKEN" ]; then
+            PULL_SECRET_ARGS="--set imagePullSecrets[0].name=ghcr-pull-secret"
+          fi
 
-            # Clean up unused old images without touching volumes
-            docker image prune -f || true
+          helm upgrade --install policy-agent charts/policy-agent \
+            --namespace "$OPENSHIFT_NAMESPACE" \
+            --wait \
+            --timeout 5m \
+            --set image.repository="${{ needs.build-and-push.outputs.image_repo }}" \
+            --set image.tag="${{ needs.build-and-push.outputs.image_tag }}" \
+            $PULL_SECRET_ARGS \
+            --set-string config.ENVIRONMENT="$APP_ENV" \
+            --set-string config.DEEPSEEK_MODEL="${{ secrets.DEEPSEEK_MODEL || 'deepseek-flash' }}" \
+            --set-string secrets.OPENAI_API_KEY="${{ secrets.OPENAI_API_KEY }}" \
+            --set-string secrets.DEEPSEEK_API_KEY="${{ secrets.DEEPSEEK_API_KEY }}" \
+            --set-string secrets.CLAUDE_API_KEY="${{ secrets.CLAUDE_API_KEY }}" \
+            --set-string secrets.TYPESAFE_API_KEY="${{ secrets.TYPESAFE_API_KEY }}" \
+            --set-string secrets.POSTGRES_URI="${{ secrets.POSTGRES_URI }}" \
+            --set-string secrets.DATABASE_URL="${{ secrets.DATABASE_URL }}" \
+            --set-string secrets.REDIS_URL="${{ secrets.REDIS_URL }}" \
+            --set-string secrets.JWT_SECRET="${{ secrets.JWT_SECRET }}" \
+            --set-string secrets.PII_HMAC_KEY="${{ secrets.PII_HMAC_KEY }}" \
+            --set-string secrets.ARIZE_SPACE_ID="${{ secrets.ARIZE_SPACE_ID }}" \
+            --set-string secrets.ARIZE_API_KEY="${{ secrets.ARIZE_API_KEY }}"
 
-            # Wait for app to boot (DB connections, LLM init, etc.)
-            echo "Waiting 30s for app to start..."
-            sleep 30
+          oc rollout status deployment/policy-agent -n "$OPENSHIFT_NAMESPACE" --timeout=180s
 
-            # Health check with retries
-            echo "Running health checks..."
-            HEALTHY=false
-            for i in $(seq 1 15); do
-              if curl -sf http://localhost:8000/health > /dev/null 2>&1; then
-                echo "✅ Staging /health is healthy!"
-                HEALTHY=true
-                break
-              fi
-              echo "  Attempt $i/15..."
-              sleep 10
-            done
+      - name: Verify OpenShift Route & Smoke Test
+        env:
+          OPENSHIFT_NAMESPACE: ${{ secrets.OPENSHIFT_NAMESPACE }}
+        run: |
+          ROUTE_HOST=$(oc get route policy-agent -n "$OPENSHIFT_NAMESPACE" -o jsonpath='{.spec.host}')
+          echo "OpenShift Route: https://$ROUTE_HOST"
+          echo "Gradio UI:       https://$ROUTE_HOST/ui"
 
-            if [ "$HEALTHY" != "true" ]; then
-              echo "❌ Staging health check failed"
-              docker logs policy-agent --tail 50
-              exit 1
+          HEALTHY=false
+          for i in $(seq 1 15); do
+            if curl -sf "https://$ROUTE_HOST/health" > /dev/null 2>&1; then
+              echo "✅ OpenShift /health is healthy!"
+              HEALTHY=true
+              break
             fi
+            echo "  Attempt $i/15..."
+            sleep 10
+          done
 
-            # Smoke test: verify /chat enforces auth (401 without Bearer token, not 5xx/unreachable)
-            echo "Running Smoke Test on /chat auth guard..."
-            SMOKE_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8000/chat \
-              -H "Content-Type: application/json" \
-              -d '{"message": "Hello"}' || true)
-
-            if [ "$SMOKE_STATUS" = "401" ] || [ "$SMOKE_STATUS" = "200" ]; then
-              echo "✅ Staging smoke test passed (HTTP $SMOKE_STATUS)!"
-              exit 0
-            else
-              echo "❌ Staging smoke test failed (HTTP $SMOKE_STATUS)"
-              docker logs policy-agent --tail 50
-              exit 1
-            fi
-
-  # ──────────────────────────────────────────────
-  # Job 4: Deploy to Production (Manual Approval Gate)
-  # ──────────────────────────────────────────────
-  deploy-production:
-    name: Deploy to Production
-    needs: [deploy-staging, build-and-push]
-    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.EC2_PROD_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            set -e
-
-            # Login to ECR
-            aws ecr get-login-password --region ${{ secrets.AWS_REGION }} | \
-              docker login --username AWS --password-stdin \
-              ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com
-
-            IMAGE=${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/${{ env.ECR_REPO }}:${{ needs.build-and-push.outputs.image_tag }}
-
-            # Pull new image BEFORE stopping the running container to minimize downtime
-            docker pull $IMAGE
-
-            # Stop old container and replace with new one
-            docker stop policy-agent 2>/dev/null || true
-            docker rm policy-agent 2>/dev/null || true
-
-            docker run -d \
-              --name policy-agent \
-              --restart unless-stopped \
-              --env-file /opt/policy-agent/.env \
-              -p 8000:8000 \
-              $IMAGE
-
-            # Clean up unused old images without touching volumes
-            docker image prune -f || true
-
-            # Wait for app to boot (DB connections, LLM init, etc.)
-            echo "Waiting 30s for app to start..."
-            sleep 30
-
-            # Health check with retries
-            echo "Running health checks..."
-            for i in $(seq 1 15); do
-              if curl -sf http://localhost:8000/health > /dev/null 2>&1; then
-                echo "✅ Production is healthy!"
-                exit 0
-              fi
-              echo "  Attempt $i/15..."
-              sleep 10
-            done
-            echo "❌ Production health check failed"
-            docker logs policy-agent --tail 50
+          if [ "$HEALTHY" != "true" ]; then
+            echo "❌ OpenShift health check failed"
+            oc logs deployment/policy-agent -n "$OPENSHIFT_NAMESPACE" --tail=60 || true
             exit 1
+          fi
+
+          SMOKE_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "https://$ROUTE_HOST/chat" \
+            -H "Content-Type: application/json" \
+            -d '{"message": "Hello"}' || true)
+
+          if [ "$SMOKE_STATUS" = "401" ] || [ "$SMOKE_STATUS" = "200" ]; then
+            echo "✅ OpenShift smoke test passed (HTTP $SMOKE_STATUS)!"
+          else
+            echo "❌ OpenShift smoke test failed (HTTP $SMOKE_STATUS)"
+            oc logs deployment/policy-agent -n "$OPENSHIFT_NAMESPACE" --tail=60 || true
+            exit 1
+          fi

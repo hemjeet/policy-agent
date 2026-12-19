@@ -1,0 +1,100 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/your-org/policy-agent
+  tag: "latest"
+  pullPolicy: Always
+
+imagePullSecrets: []
+# Example for private GHCR repos:
+# imagePullSecrets:
+#   - name: ghcr-pull-secret
+
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 8000
+
+route:
+  enabled: true
+  host: ""
+  path: ""
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  annotations:
+    haproxy.router.openshift.io/timeout: 180s
+    haproxy.router.openshift.io/disable_cookies: "false"
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: 1000m
+    memory: 1536Mi
+
+probes:
+  liveness:
+    path: /health
+    initialDelaySeconds: 45
+    periodSeconds: 30
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    path: /health
+    initialDelaySeconds: 25
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
+
+# Non-sensitive configuration rendered into a ConfigMap
+config:
+  ENVIRONMENT: "staging"
+  UVICORN_WORKERS: "1"
+  LOG_FILE: "/tmp/agent.log"
+  API_BASE_URL: "http://localhost:8000"
+  CORS_ORIGINS: "http://localhost:3000,http://localhost:8000"
+  DEEPSEEK_MODEL: "deepseek-flash"
+  DEEPSEEK_API_BASE: "https://api.deepseek.com"
+  OPENAI_MODEL: "gpt-4o-mini"
+  RATE_LIMIT: "3000/minute"
+  MAX_CONTEXT_TOKENS: "4000"
+  MAX_ITERATIONS: "5"
+  PII_MASKING_ENABLED: "true"
+  PII_LOG_MASKING_ENABLED: "true"
+  PII_KMS_KEY_ID: ""
+  DB_POOL_SIZE: "10"
+  DB_MAX_OVERFLOW: "5"
+  CHECKPOINT_POOL_MIN: "2"
+  CHECKPOINT_POOL_MAX: "25"
+  VECTORSTORE_POOL_SIZE: "3"
+  VECTORSTORE_MAX_OVERFLOW: "2"
+  SEM_DB_LIMIT: "15"
+  SEM_VECTORSTORE_LIMIT: "15"
+  SEM_LLM_LIMIT: "20"
+  SEM_ROUTER_LLM_LIMIT: "25"
+  SEM_EMBEDDING_LIMIT: "20"
+  KB_CACHE_THRESHOLD: "0.89"
+  KB_L1_CACHE_MAX_SIZE: "512"
+  KB_L1_CACHE_TTL_SECONDS: "600"
+  ARIZE_PROJECT_NAME: "policy-agent"
+
+# If you already manage a Kubernetes/OpenShift Secret, set its name here to skip creating one.
+existingSecret: ""
+
+# Populated into a Secret via Helm (--set secrets.OPENAI_API_KEY=...) when existingSecret is empty.
+secrets:
+  OPENAI_API_KEY: ""
+  DEEPSEEK_API_KEY: ""
+  CLAUDE_API_KEY: ""
+  TYPESAFE_API_KEY: ""
+  POSTGRES_URI: ""
+  DATABASE_URL: ""
+  REDIS_URL: ""
+  JWT_SECRET: ""
+  PII_HMAC_KEY: ""
+  ARIZE_SPACE_ID: ""
+  ARIZE_API_KEY: ""
