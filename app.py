@@ -509,6 +509,9 @@ async def chat_stream(request: Request, req: ChatRequest, user: dict = Depends(g
                         mode, payload = "messages", item
 
                     if mode == "updates" and isinstance(payload, dict):
+                        if "llm_call" in payload:
+                            for piece in unmasker.flush():
+                                yield _sse({"content": piece})
                         for frame in _iter_update_events(payload):
                             yield frame
                         continue

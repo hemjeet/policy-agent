@@ -97,12 +97,13 @@ class TestChatStreamEndpoint:
         """Multi-mode LangGraph updates emit stage, tool_start, tool_end, and content frames."""
         async def fake_multimode(*args, **kwargs):
             yield ("updates", {"route_intent": {"intent": "TRANSACTIONAL"}})
+            yield ("messages", (AIMessageChunk(content="Let me check that."), {"langgraph_node": "llm_call"}))
             yield (
                 "updates",
                 {
                     "llm_call": {
                         "messages": AIMessage(
-                            content="",
+                            content="Let me check that.",
                             tool_calls=[{"name": "check_claim_status", "args": {}, "id": "call_1"}],
                         )
                     }
@@ -136,7 +137,9 @@ class TestChatStreamEndpoint:
         assert any(e.get("event") == "stage" and e.get("intent") == "TRANSACTIONAL" for e in events)
         assert any(e.get("event") == "tool_start" and e.get("tool") == "check_claim_status" for e in events)
         assert any(e.get("event") == "tool_end" and e.get("tool") == "check_claim_status" for e in events)
-        assert "".join(e.get("content", "") for e in events) == "Claim is approved."
+        tool_start_idx = next(i for i, e in enumerate(events) if e.get("event") == "tool_start")
+        post_tool_content = "".join(e.get("content", "") for e in events[tool_start_idx + 1:])
+        assert post_tool_content == "Claim is approved."
 
 
 # ---------------------------------------------------------------------------

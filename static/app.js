@@ -278,6 +278,7 @@
               <span class="orbital-timer">0.00s</span>
             </div>
             <div class="orbital-label">Routing request with Jev</div>
+            <div class="orbital-preamble hidden"></div>
             <div class="stage-pills"></div>
           </div>
         </div>
@@ -286,6 +287,7 @@
           <button type="button" class="trace-toggle">
             <span class="trace-dot"></span>
             <span class="trace-title">Completed</span>
+            <span class="trace-caret">Show step ▾</span>
           </button>
           <div class="trace-details hidden"></div>
         </div>
@@ -301,36 +303,60 @@
     const kicker = row.querySelector(".orbital-kicker");
     const codePill = row.querySelector(".tool-code-pill");
     const labelEl = row.querySelector(".orbital-label");
+    const preambleEl = row.querySelector(".orbital-preamble");
     const timerEl = row.querySelector(".orbital-timer");
     const stagePillsEl = row.querySelector(".stage-pills");
     const traceSummary = row.querySelector(".trace-summary");
     const traceToggle = row.querySelector(".trace-toggle");
     const traceTitle = row.querySelector(".trace-title");
+    const traceCaret = row.querySelector(".trace-caret");
     const traceDetails = row.querySelector(".trace-details");
     const bubble = row.querySelector(".msg-bubble-ai");
 
     traceToggle.addEventListener("click", () => {
-      traceDetails.classList.toggle("hidden");
+      const hidden = traceDetails.classList.toggle("hidden");
+      traceCaret.textContent = hidden ? "Show step ▾" : "Hide step ▴";
     });
 
     const startTime = performance.now();
     const stages = [];
+    const preambles = [];
     let collapsed = false;
     let rawText = "";
+    let timerId = null;
 
-    const timerId = setInterval(() => {
-      const secs = ((performance.now() - startTime) / 1000).toFixed(2);
-      timerEl.textContent = `${secs}s`;
-    }, 60);
+    function startTimer() {
+      if (timerId !== null) return;
+      timerId = setInterval(() => {
+        const secs = ((performance.now() - startTime) / 1000).toFixed(2);
+        timerEl.textContent = `${secs}s`;
+      }, 60);
+    }
 
-    function renderPills(container) {
-      container.innerHTML = stages
+    function stopTimer() {
+      if (timerId !== null) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+    }
+
+    startTimer();
+
+    function pillsHtml() {
+      return stages
         .map((s) => {
           const prefix = s.status === "done" ? "✓ " : "● ";
           const cls = s.status === "done" ? "done" : "active";
           return `<span class="stage-pill ${cls}">${escapeHtml(prefix + s.text)}</span>`;
         })
         .join("");
+    }
+
+    function renderTraceDetails() {
+      const preambleHtml = preambles
+        .map((p) => `<div class="trace-preamble">Agent note: <em>"${escapeHtml(p)}"</em></div>`)
+        .join("");
+      traceDetails.innerHTML = `${preambleHtml}<div class="trace-pills-row">${pillsHtml()}</div>`;
     }
 
     function setOrbVisual(key, customLabel) {
@@ -346,6 +372,12 @@
       labelEl.textContent = customLabel || meta.defaultLabel;
     }
 
+    function updateTraceTitle() {
+      const totalSecs = ((performance.now() - startTime) / 1000).toFixed(2);
+      const summaryText = stages.map((s) => s.text).join(" → ") || "Response";
+      traceTitle.textContent = `${summaryText} · ${totalSecs}s`;
+    }
+
     function upsertStage(id, text, status) {
       const existing = stages.find((s) => s.id === id);
       if (existing) {
@@ -354,25 +386,38 @@
       } else {
         stages.push({ id, text, status });
       }
-      renderPills(stagePillsEl);
+      stagePillsEl.innerHTML = pillsHtml();
       if (collapsed) {
-        renderPills(traceDetails);
-        const totalSecs = ((performance.now() - startTime) / 1000).toFixed(2);
-        const summaryText = stages.map((s) => s.text).join(" → ") || "Response";
-        traceTitle.textContent = `${summaryText} · ${totalSecs}s`;
+        renderTraceDetails();
+        updateTraceTitle();
+      }
+    }
+
+    function expandForToolCall() {
+      if (rawText.trim()) {
+        preambles.push(rawText.trim());
+        rawText = "";
+        bubble.innerHTML = "";
+        bubble.classList.add("hidden", "streaming");
+        preambleEl.textContent = `"${preambles[preambles.length - 1]}"`;
+        preambleEl.classList.remove("hidden");
+      }
+      if (collapsed) {
+        collapsed = false;
+        traceSummary.classList.add("hidden");
+        card.classList.remove("hidden");
+        startTimer();
       }
     }
 
     function collapseToTrace() {
       if (collapsed) return;
       collapsed = true;
-      clearInterval(timerId);
-      const totalSecs = ((performance.now() - startTime) / 1000).toFixed(2);
+      stopTimer();
       card.classList.add("hidden");
       stages.forEach((s) => { s.status = "done"; });
-      renderPills(traceDetails);
-      const summaryText = stages.map((s) => s.text).join(" → ") || "Response";
-      traceTitle.textContent = `${summaryText} · ${totalSecs}s`;
+      renderTraceDetails();
+      updateTraceTitle();
       traceSummary.classList.remove("hidden");
     }
 
@@ -390,6 +435,7 @@
           setOrbVisual("semantic_cache", evt.label);
           upsertStage("semantic_cache", "Semantic Cache Hit", "done");
         } else if (evt.event === "tool_start") {
+          expandForToolCall();
           setOrbVisual(evt.tool, evt.label);
           upsertStage(`tool:${evt.tool}`, evt.tool, "active");
         } else if (evt.event === "tool_end") {

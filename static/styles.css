@@ -751,6 +751,13 @@ html, body {
 .orbital-label {
   font-size: 14px;
   font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.orbital-preamble {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--text-muted);
   margin-bottom: 8px;
 }
 
@@ -819,6 +826,21 @@ html, body {
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trace-preamble {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.trace-preamble em {
+  color: var(--text);
+}
+
+.trace-pills-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
