@@ -5,6 +5,9 @@ These tests use mocked dependencies (LLM, DB, Redis) so they run
 in CI without real credentials or infrastructure.
 """
 
+import json
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+
 
 
 
@@ -89,6 +92,73 @@ class TestChatStreamEndpoint:
         """Input validation now rejects empty messages on stream endpoint."""
         response = client.post("/chat/stream", json={"message": ""})
         assert response.status_code == 422
+
+    def test_stream_emits_tool_and_content_events(self, client):
+        """Multi-mode LangGraph updates emit stage, tool_start, tool_end, and content frames."""
+        async def fake_multimode(*args, **kwargs):
+            yield ("updates", {"route_intent": {"intent": "TRANSACTIONAL"}})
+            yield (
+                "updates",
+                {
+                    "llm_call": {
+                        "messages": AIMessage(
+                            content="",
+                            tool_calls=[{"name": "check_claim_status", "args": {}, "id": "call_1"}],
+                        )
+                    }
+                },
+            )
+            yield (
+                "updates",
+                {
+                    "all_tools": {
+                        "messages": [
+                            ToolMessage(content="ok", name="check_claim_status", tool_call_id="call_1")
+                        ]
+                    }
+                },
+            )
+            yield ("messages", (AIMessageChunk(content="Claim is approved."), {"langgraph_node": "llm_call"}))
+
+        client.app.state.graph.astream = fake_multimode
+        response = client.post("/chat/stream", json={"message": "Check my claim"})
+        assert response.status_code == 200
+
+        events = []
+        for line in response.text.splitlines():
+            if line.startswith("data: ") and line[6:] != "[DONE]":
+                events.append(json.loads(line[6:]))
+
+        assert any(
+            e.get("event") == "stage" and e.get("stage") == "route_intent" and e.get("status") == "start"
+            for e in events
+        )
+        assert any(e.get("event") == "stage" and e.get("intent") == "TRANSACTIONAL" for e in events)
+        assert any(e.get("event") == "tool_start" and e.get("tool") == "check_claim_status" for e in events)
+        assert any(e.get("event") == "tool_end" and e.get("tool") == "check_claim_status" for e in events)
+        assert "".join(e.get("content", "") for e in events) == "Claim is approved."
+
+
+# ---------------------------------------------------------------------------
+# Test: Web UI & Static Assets
+# ---------------------------------------------------------------------------
+
+class TestWebUIEndpoints:
+    """Tests for the custom Orbital Command UI routes."""
+
+    def test_root_redirects_to_ui(self, client):
+        response = client.get("/", follow_redirects=False)
+        assert response.status_code in (302, 307)
+        assert response.headers["location"] == "/ui"
+
+    def test_ui_serves_html(self, client):
+        response = client.get("/ui")
+        assert response.status_code == 200
+        assert "Policy Agent" in response.text
+
+    def test_static_assets_served(self, client):
+        assert client.get("/static/styles.css").status_code == 200
+        assert client.get("/static/app.js").status_code == 200
 
 
 # ---------------------------------------------------------------------------

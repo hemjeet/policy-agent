@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SecureLife AI · Policy Agent</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb orb-a"></div>
+    <div class="ambient-orb orb-b"></div>
+  </div>
+
+  <!-- ── Login View ───────────────────────────────────────────────── -->
+  <main id="loginView" class="login-shell">
+    <section class="login-card">
+      <div class="brand-lockup">
+        <div class="mini-orbital" aria-hidden="true">
+          <svg class="mini-ring-outer" viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="28" stroke="url(#gradOrb)" stroke-width="2" stroke-dasharray="9 6" />
+            <defs>
+              <linearGradient id="gradOrb" x1="0" y1="0" x2="64" y2="64">
+                <stop offset="0%" stop-color="#38bdf8" />
+                <stop offset="100%" stop-color="#818cf8" />
+              </linearGradient>
+            </defs>
+          </svg>
+          <div class="mini-core"></div>
+        </div>
+        <div>
+          <span class="eyebrow">SecureLife Insurance</span>
+          <h1>Policy Agent</h1>
+        </div>
+      </div>
+
+      <p class="login-subtitle">
+        Sign in with your registered mobile number to check claims, view policies, or ask coverage questions.
+      </p>
+
+      <form id="otpForm" class="auth-form" autocomplete="on">
+        <label class="field-label" for="phoneInput">Registered Phone Number</label>
+        <div class="input-row">
+          <input
+            id="phoneInput"
+            type="tel"
+            placeholder="+91-9876543210"
+            required
+            autocomplete="tel"
+          />
+          <button id="sendOtpBtn" type="submit" class="btn-primary">
+            <span>Send OTP</span>
+          </button>
+        </div>
+
+        <div class="demo-chips">
+          <span class="demo-label">Quick fill:</span>
+          <button type="button" class="chip-btn" data-phone="+91-9876543210">+91-9876543210</button>
+          <button type="button" class="chip-btn" data-phone="+91-9876543211">+91-9876543211</button>
+        </div>
+      </form>
+
+      <form id="verifyForm" class="auth-form hidden">
+        <label class="field-label" for="otpInput">One-Time Password</label>
+        <div class="input-row">
+          <input
+            id="otpInput"
+            type="text"
+            inputmode="numeric"
+            maxlength="8"
+            placeholder="Enter 6-digit OTP"
+            required
+          />
+          <button id="verifyBtn" type="submit" class="btn-primary">
+            <span>Verify &amp; Enter</span>
+          </button>
+        </div>
+      </form>
+
+      <div id="loginStatus" class="status-banner hidden" role="status"></div>
+    </section>
+  </main>
+
+  <!-- ── Chat App View ────────────────────────────────────────────── -->
+  <div id="chatView" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-badge" aria-hidden="true">
+          <span class="brand-dot"></span>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">SecureLife Policy Agent</div>
+          <div class="brand-sub">
+            <span class="live-indicator"></span>
+            <span id="connectionLabel">Real-time SSE Tool Telemetry</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="user-pill" id="userBadge">
+          <span class="user-avatar" id="userAvatar">U</span>
+          <span id="userNameText">Customer</span>
+        </div>
+
+        <button id="themeBtn" type="button" class="btn-icon" title="Toggle light/dark theme" aria-label="Toggle theme">
+          <svg id="themeIconSun" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="themeIconMoon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+
+        <button id="newChatBtn" type="button" class="btn-ghost">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 5v14M5 12h14"></path>
+          </svg>
+          <span>New Chat</span>
+        </button>
+
+        <button id="logoutBtn" type="button" class="btn-ghost btn-danger">Logout</button>
+      </div>
+    </header>
+
+    <section id="chatScroll" class="chat-scroll">
+      <div id="chatContainer" class="chat-container">
+        <!-- Welcome State -->
+        <div id="welcomeState" class="welcome-panel">
+          <div class="welcome-orb" aria-hidden="true">
+            <svg class="welcome-ring-1" viewBox="0 0 96 96" fill="none">
+              <circle cx="48" cy="48" r="42" stroke="url(#welcomeGrad)" stroke-width="2" stroke-dasharray="11 7" />
+              <defs>
+                <linearGradient id="welcomeGrad" x1="0" y1="0" x2="96" y2="96">
+                  <stop offset="0%" stop-color="#38bdf8" />
+                  <stop offset="50%" stop-color="#818cf8" />
+                  <stop offset="100%" stop-color="#34d399" />
+                </linearGradient>
+              </defs>
+            </svg>
+            <svg class="welcome-ring-2" viewBox="0 0 96 96" fill="none">
+              <circle cx="48" cy="48" r="30" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="32 22" opacity="0.7" />
+            </svg>
+            <div class="welcome-core">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              </svg>
+            </div>
+          </div>
+
+          <h2 id="welcomeTitle">How can I help you today?</h2>
+          <p class="welcome-sub">
+            Watch live intent routing, database lookups, and knowledge-base searches animate in real time.
+          </p>
+
+          <div class="starter-grid">
+            <button type="button" class="starter-card" data-prompt="What is the status of my claims?">
+              <span class="starter-tag tag-cyan">Claims Tool</span>
+              <span class="starter-title">Check my claim status</span>
+              <span class="starter-desc">Triggers live claim timeline lookup</span>
+            </button>
+            <button type="button" class="starter-card" data-prompt="Show me my active insurance policies.">
+              <span class="starter-tag tag-emerald">Policy Tool</span>
+              <span class="starter-title">View my active policies</span>
+              <span class="starter-desc">Coverage, premiums &amp; expiry dates</span>
+            </button>
+            <button type="button" class="starter-card" data-prompt="How do I file a health insurance claim?">
+              <span class="starter-tag tag-violet">Knowledge Base</span>
+              <span class="starter-title">Health claim procedure</span>
+              <span class="starter-desc">Searches policy handbook via PGVector</span>
+            </button>
+            <button type="button" class="starter-card" data-prompt="What is No Claim Bonus?">
+              <span class="starter-tag tag-amber">Fast Cache</span>
+              <span class="starter-title">What is No Claim Bonus?</span>
+              <span class="starter-desc">Semantic cache &amp; policy guidance</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Messages rendered here -->
+        <div id="messagesList" class="messages-list"></div>
+      </div>
+    </section>
+
+    <footer class="composer-wrap">
+      <form id="chatForm" class="composer-box">
+        <textarea
+          id="msgInput"
+          rows="1"
+          placeholder="Ask about your claims, policy coverage, premiums, or insurance rules..."
+          maxlength="10000"
+        ></textarea>
+        <button id="sendBtn" type="submit" class="send-btn" title="Send message" aria-label="Send message">
+          <svg id="sendIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 2L11 13"></path>
+            <path d="M22 2L15 22l-4-9-9-4 20-7z"></path>
+          </svg>
+          <svg id="stopIcon" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+          </svg>
+        </button>
+      </form>
+      <div class="composer-hint">
+        <span>Enter to send · Shift+Enter for new line</span>
+        <span id="threadReadout" class="thread-id"></span>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

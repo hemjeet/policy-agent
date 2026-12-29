@@ -1,8 +1,5 @@
 arize-otel==0.13.0
 fastapi==0.116.0
-# Note: gradio==5.35.0 is installed separately in Dockerfile / CI before requirements.txt
-# because its metadata caps pydantic<2.12 while typesafe-sdk==0.7.5 requires pydantic>=2.12.0
-# (gradio 5.35.0 runs cleanly with pydantic 2.13.x).
 httpx==0.28.1
 langchain_community==0.4.2
 langchain_core==1.4.8

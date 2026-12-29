@@ -4,6 +4,7 @@ import json
 import logging
 import asyncio
 import time
+from pathlib import Path
 
 from contextlib import asynccontextmanager
 
@@ -13,8 +14,9 @@ from openinference.instrumentation import using_session
 
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse, RedirectResponse
+from fastapi.responses import StreamingResponse, JSONResponse, RedirectResponse, FileResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from dotenv import load_dotenv
 
@@ -36,13 +38,18 @@ from agent.auth import (
     create_token, decode_token,
 )
 from openai import OpenAI as OpenAIClient
-import gradio as gr
 
 from data.db import db_session
 from data.models import Customer
-from gradio_ui import create_demo
 
 _RATE_LIMIT = os.getenv("RATE_LIMIT", "30/minute")
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_TOOL_LABELS = {
+    "check_claim_status": "Checking your claim status",
+    "get_policy_info": "Looking up policy details",
+    "get_customer_info": "Fetching customer profile",
+    "search_knowledge_base": "Searching insurance knowledge base",
+}
 
 
 # ── Logging ────────────────────────────────────────────────────────────
@@ -429,6 +436,43 @@ async def chat(request: Request, req: ChatRequest, user: dict = Depends(get_curr
     return ChatResponse(response=resp, thread_id=thread_id)
 
 
+def _sse(payload: dict) -> str:
+    """Serialize a dict as an SSE data frame."""
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _iter_update_events(payload: dict):
+    """Yield SSE status/tool frames derived from a LangGraph `updates` chunk."""
+    if "route_intent" in payload:
+        intent = (payload["route_intent"] or {}).get("intent", "")
+        yield _sse({"event": "stage", "stage": "route_intent", "status": "done", "intent": intent})
+
+    if "llm_call" in payload:
+        llm_out = payload["llm_call"] or {}
+        if llm_out.get("cached_hit"):
+            yield _sse({
+                "event": "stage",
+                "stage": "semantic_cache",
+                "status": "done",
+                "label": "Semantic cache hit",
+            })
+        raw_msgs = llm_out.get("messages")
+        msg_list = raw_msgs if isinstance(raw_msgs, list) else ([raw_msgs] if raw_msgs else [])
+        for msg in msg_list:
+            for tc in (getattr(msg, "tool_calls", None) or []):
+                tool_name = tc.get("name", "tool")
+                label = _TOOL_LABELS.get(tool_name, f"Running {tool_name}")
+                yield _sse({"event": "tool_start", "tool": tool_name, "label": label})
+
+    if "all_tools" in payload:
+        tool_out = payload["all_tools"] or {}
+        raw_msgs = tool_out.get("messages") or []
+        msg_list = raw_msgs if isinstance(raw_msgs, list) else [raw_msgs]
+        for msg in msg_list:
+            tool_name = getattr(msg, "name", None) or "tool"
+            yield _sse({"event": "tool_end", "tool": tool_name})
+
+
 @app.post("/chat/stream")
 @limiter.limit(_RATE_LIMIT)
 async def chat_stream(request: Request, req: ChatRequest, user: dict = Depends(get_current_user)):
@@ -449,25 +493,42 @@ async def chat_stream(request: Request, req: ChatRequest, user: dict = Depends(g
         try:
             t_start = time.perf_counter()
             unmasker = StreamingUnmasker()
+            yield _sse({
+                "event": "stage",
+                "stage": "route_intent",
+                "status": "start",
+                "label": "Routing intent with Jev",
+            })
             with using_session(session_id=thread_id):
-                async for msg_chunk, metadata in app.state.graph.astream(
-                    {"messages": [input_msg]}, config, stream_mode="messages"
+                async for item in app.state.graph.astream(
+                    {"messages": [input_msg]}, config, stream_mode=["messages", "updates"]
                 ):
+                    if isinstance(item, tuple) and len(item) == 2 and item[0] in ("messages", "updates"):
+                        mode, payload = item
+                    else:
+                        mode, payload = "messages", item
+
+                    if mode == "updates" and isinstance(payload, dict):
+                        for frame in _iter_update_events(payload):
+                            yield frame
+                        continue
+
+                    msg_chunk, metadata = payload
                     if (
                         isinstance(msg_chunk, (AIMessageChunk, AIMessage))
                         and msg_chunk.content
                         and metadata.get("langgraph_node") == "llm_call"
                     ):
                         for piece in unmasker.process_chunk(msg_chunk.content):
-                            yield f"data: {json.dumps({'content': piece})}\n\n"
+                            yield _sse({"content": piece})
                 for piece in unmasker.flush():
-                    yield f"data: {json.dumps({'content': piece})}\n\n"
+                    yield _sse({"content": piece})
 
             logger.info("STREAM DONE thread=%s time=%.2fs", thread_id[:8], time.perf_counter() - t_start)
             yield "data: [DONE]\n\n"
         except Exception:
             logger.exception("Stream error")
-            yield f"data: {json.dumps({'error': 'An internal error occurred. Please try again.'})}\n\n"
+            yield _sse({"error": "An internal error occurred. Please try again."})
 
     return StreamingResponse(
         event_stream(),
@@ -481,10 +542,18 @@ async def root_redirect():
     return RedirectResponse(url="/ui")
 
 
-# ── Mount gradio UI ───────────────────────────────────────────────────
-_api_base = os.getenv("API_BASE_URL", "http://localhost:8000")
-demo = create_demo(api_base=_api_base)
-gr.mount_gradio_app(app, demo, path="/ui")
+# ── Custom Web UI ─────────────────────────────────────────────────────
+if _STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+
+@app.get("/ui", include_in_schema=False)
+@app.get("/ui/", include_in_schema=False)
+async def serve_ui():
+    index_path = _STATIC_DIR / "index.html"
+    if not index_path.is_file():
+        raise HTTPException(404, detail="UI assets not found.")
+    return FileResponse(str(index_path))
 
 
 if __name__ == "__main__":

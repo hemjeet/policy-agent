@@ -2,9 +2,9 @@ name: Build, Evaluate & Deploy to OpenShift (Helm)
 
 on:
   push:
-    branches: [feature/jev-v2, policy-agent-v4, policy-agent-v3, master, main]
+    branches: ['feature/**', policy-agent-v4, policy-agent-v3, master, main]
   pull_request:
-    branches: [feature/jev-v2, policy-agent-v4, policy-agent-v3, master, main]
+    branches: ['feature/**', policy-agent-v4, policy-agent-v3, master, main]
 
 jobs:
   # ──────────────────────────────────────────────
@@ -23,7 +23,6 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install gradio==5.35.0
           pip install -r requirements.txt
           pip install pytest pytest-asyncio ruff
 
@@ -125,7 +124,7 @@ jobs:
   deploy-openshift:
     name: Deploy to OpenShift Sandbox (Helm)
     needs: [build-and-push]
-    if: github.ref == 'refs/heads/feature/jev-v2' || github.ref == 'refs/heads/policy-agent-v4' || github.ref == 'refs/heads/policy-agent-v3' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    if: startsWith(github.ref, 'refs/heads/feature/') || github.ref == 'refs/heads/policy-agent-v4' || github.ref == 'refs/heads/policy-agent-v3' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     environment: openshift-sandbox
     steps:
@@ -205,7 +204,7 @@ jobs:
         run: |
           ROUTE_HOST=$(oc get route policy-agent -n "$OPENSHIFT_NAMESPACE" -o jsonpath='{.spec.host}')
           echo "OpenShift Route: https://$ROUTE_HOST"
-          echo "Gradio UI:       https://$ROUTE_HOST/ui"
+          echo "Policy Agent UI: https://$ROUTE_HOST/ui"
 
           HEALTHY=false
           for i in $(seq 1 15); do
